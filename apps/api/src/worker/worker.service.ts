@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+﻿import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, LessThan, IsNull } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -82,11 +82,8 @@ export class WorkerService implements OnModuleDestroy {
     });
 
     for (const w of deadWorkers) {
+
       this.logger.warn(`Worker ${w.id} is dead (last heartbeat: ${w.lastHeartbeatAt}). Starting recovery...`);
-      
-      // Update worker status
-      w.status = 'INACTIVE';
-      await this.workerRepository.save(w);
 
       // Find jobs currently claimed or running by this worker
       const claimedJobs = await this.jobRepository.find({
@@ -144,6 +141,12 @@ export class WorkerService implements OnModuleDestroy {
         // worker cannot consume a job while its status is still RUNNING.
         if (shouldResubmit && queueId) await this.pushToBullMQ(queueId, job, `recovery-${job.id}-${Date.now()}`);
       }
+
+      // Mark inactive only after all abandoned jobs have been handled.
+      await this.workerRepository.update(
+        { id: w.id, status: 'ACTIVE', lastHeartbeatAt: LessThan(timeout) },
+        { status: 'INACTIVE' }
+      );
     }
   }
 
@@ -155,3 +158,5 @@ export class WorkerService implements OnModuleDestroy {
     });
   }
 }
+
+

@@ -77,7 +77,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
       }
 
       // Add a heartbeat entry. Use the repository (not raw SQL) so the primary
-      // key and timestamp are generated portably across MySQL and Postgres —
+      // key and timestamp are generated portably across MySQL and Postgres â€”
       // raw uuid()/now() are MySQL-only and crash on Postgres.
       await this.dataSource.getRepository(WorkerHeartbeat).save({
         workerId: this.workerId,
@@ -132,7 +132,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
             await worker.close();
             
             const newWorker = new BullWorker(
-              q.name,
+              bullQueueName,
               async (bullJob) => this.processJob(bullJob, q),
               { connection: this.redisService.getClient() as any, concurrency: q.concurrencyLimit }
             );
@@ -394,41 +394,81 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
   // Trigger dependent workflows in database
   private async resolveDependentWorkflows(completedJobId: string) {
     try {
-      // Call API to trigger dependency checks
-      // Since workers share the database, they can check if any scheduled job is waiting for this parent
       const scheduledJobs = await this.jobRepository.find({
         where: { status: 'SCHEDULED' },
       });
 
-      for (const j of scheduledJobs) {
-        const payload = JSON.parse(j.payload);
-        if (payload._parentJobIds && Array.isArray(payload._parentJobIds)) {
-          if (payload._parentJobIds.includes(completedJobId)) {
-            const parents = await this.jobRepository.find({
-              where: { id: In(payload._parentJobIds) },
-            });
+      for (const candidate of scheduledJobs) {
+        let parentIds: string[];
 
-            const uncompleted = parents.filter((p) => p.status !== 'COMPLETED');
-            if (uncompleted.length === 0) {
-              // Atomically advance state to QUEUED
-              j.status = 'QUEUED';
-              await this.jobRepository.save(j);
-
-              // Push to BullMQ queue
-              const queue = await this.queueRepository.findOne({ where: { id: j.queueId } });
-              if (queue) {
-                const bq = this.getBullQueue(queue.id);
-                await bq.add(j.type, { jobId: j.id }, { priority: j.priority, jobId: j.id });
-              }
-            }
-          }
+        try {
+          const payload = JSON.parse(candidate.payload);
+          if (!Array.isArray(payload._parentJobIds)) continue;
+          parentIds = [...new Set<string>(
+            (payload._parentJobIds as unknown[]).filter(
+              (id: unknown): id is string => typeof id === 'string',
+            ),
+          )];
+        } catch {
+          continue;
         }
+
+        if (!parentIds.includes(completedJobId) || parentIds.length === 0) continue;
+
+        // Lock the dependent row so concurrent workers cannot activate it twice.
+        const activated = await this.dataSource.transaction(async (manager) => {
+          const dependent = await manager.findOne(Job, {
+            where: { id: candidate.id, status: 'SCHEDULED' },
+            lock: { mode: 'pessimistic_write' },
+          });
+
+          if (!dependent) return false;
+
+          const parents = await manager.find(Job, {
+            where: { id: In(parentIds) },
+          });
+
+          if (
+            parents.length !== parentIds.length ||
+            parents.some((parent) => parent.status !== 'COMPLETED')
+          ) {
+            return false;
+          }
+
+          dependent.status = 'QUEUED';
+          dependent.runAt = new Date();
+          await manager.save(Job, dependent);
+          return true;
+        });
+
+        if (!activated) continue;
+
+        const queue = await this.queueRepository.findOne({
+          where: { id: candidate.queueId },
+        });
+
+        if (!queue) {
+          this.logger.error(
+            `Cannot enqueue dependent job ${candidate.id}: queue ${candidate.queueId} was not found.`
+          );
+          continue;
+        }
+
+        const bullQueue = this.getBullQueue(queue.id);
+        await bullQueue.add(
+          candidate.type,
+          { jobId: candidate.id },
+          { priority: candidate.priority, jobId: candidate.id }
+        );
+
+        this.logger.log(`Activated dependent job ${candidate.id}`);
       }
     } catch (err) {
-      this.logger.error(`Dependency resolution failed: ${(err as Error).message}`);
+      this.logger.error(
+        `Dependency resolution failed: ${(err as Error).message}`
+      );
     }
   }
-
   // Graceful shutdown
   async onModuleDestroy() {
     this.isShuttingDown = true;
@@ -464,3 +504,5 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
     this.logger.log('Worker closed gracefully.');
   }
 }
+
+

@@ -1,8 +1,8 @@
 {
-  "name": "distributed-job-scheduler",
+  "name": "synqra",
   "version": "1.0.0",
   "private": true,
-  "description": "Distributed Job Scheduling Platform",
+  "description": "Synqra â€” distributed job orchestration platform",
   "scripts": {
     "dev:api": "pnpm --filter api dev",
     "dev:worker": "pnpm --filter worker dev",
