@@ -8,14 +8,18 @@ import { CentralExceptionFilter } from './utils/exceptions';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // CORS: a wildcard origin ('*') is invalid together with credentials:true and
-  // browsers reject it. Reflect the request origin by default, or restrict to a
-  // comma-separated allowlist via CORS_ORIGIN (e.g. your deployed dashboard URL).
+  // Production must explicitly allow trusted dashboard origins.
   const corsOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean)
-    : null;
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  if (process.env.NODE_ENV === 'production' && !corsOrigins?.length) {
+    throw new Error('CORS_ORIGIN must contain at least one trusted origin in production');
+  }
+
   app.enableCors({
-    origin: corsOrigins && corsOrigins.length ? corsOrigins : true,
+    origin: corsOrigins?.length ? corsOrigins : true,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
   });

@@ -9,9 +9,18 @@ import { Server, Socket } from 'socket.io';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Logger } from '@nestjs/common';
 
+const telemetryCorsOrigins = process.env.CORS_ORIGIN
+  ?.split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 @WebSocketGateway({
   cors: {
-    origin: '*',
+    origin: telemetryCorsOrigins?.length
+      ? telemetryCorsOrigins
+      : process.env.NODE_ENV === 'production'
+        ? false
+        : true,
   },
   namespace: 'telemetry',
 })
