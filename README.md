@@ -204,6 +204,3 @@ packages/
 docker-compose.yml
 ```
 
-## License
-
-See [LICENSE](LICENSE) for the project license and third-party notices.
