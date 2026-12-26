@@ -25,7 +25,8 @@ export class JobService {
     private readonly dataSource: DataSource
   ) {}
 
-  private getBullQueue(queueName: string): BullQueue {
+  private getBullQueue(queueId: string): BullQueue {
+    const queueName = `synqra-${queueId}`;
     let bq = this.bullQueues.get(queueName);
     if (!bq) {
       bq = new BullQueue(queueName, {
@@ -137,14 +138,15 @@ export class JobService {
 
     // If no parent dependencies are blocking, schedule in BullMQ
     if (!hasUnresolvedDependencies) {
-      await this.pushToBullMQ(queue.name, savedJob, runAt);
+      await this.pushToBullMQ(queue.id, savedJob, runAt);
     }
 
     return savedJob;
   }
 
-  async pushToBullMQ(queueName: string, dbJob: Job, runAt: Date) {
-    const bq = this.getBullQueue(queueName);
+  async pushToBullMQ(queueId: string, dbJob: Job, runAt: Date) {
+    const queueName = `synqra-${queueId}`;
+    const bq = this.getBullQueue(queueId);
     const delay = Math.max(0, runAt.getTime() - Date.now());
 
     await bq.add(
@@ -204,7 +206,7 @@ export class JobService {
 
               const queue = await this.queueRepository.findOne({ where: { id: job.queueId } });
               if (queue) {
-                await this.pushToBullMQ(queue.name, job, new Date());
+                await this.pushToBullMQ(queue.id, job, new Date());
               }
             }
           }
@@ -279,7 +281,7 @@ export class JobService {
     });
     const queue = await this.queueRepository.findOne({ where: { id: cancelled.queueId } });
     if (queue) {
-      const bullQueue = this.getBullQueue(queue.name);
+      const bullQueue = this.getBullQueue(queue.id);
       const pending = await bullQueue.getJobs(['waiting', 'delayed', 'prioritized']);
       for (const item of pending) {
         if (item.data?.jobId === jobId) await item.remove().catch(() => undefined);
@@ -310,7 +312,7 @@ export class JobService {
     // Submit back to BullMQ
     const queue = await this.queueRepository.findOne({ where: { id: job.queueId } });
     if (queue) {
-      await this.pushToBullMQ(queue.name, job, new Date());
+      await this.pushToBullMQ(queue.id, job, new Date());
     }
 
     return { success: true, message: 'Job successfully requeued' };

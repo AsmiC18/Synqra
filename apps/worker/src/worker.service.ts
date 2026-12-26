@@ -59,6 +59,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
       await this.workerRepository.save(worker);
     } catch (err) {
       this.logger.error(`Failed to register worker in database: ${(err as Error).message}`);
+      throw err;
     }
   }
 
@@ -98,7 +99,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
         relations: ['retryPolicy'],
       });
 
-      const activeQueueNames = new Set(queues.map((q) => q.name));
+      const activeQueueNames = new Set(queues.map((q) => `synqra-${q.id}`));
 
       // Close workers for queues that are no longer active or have been paused/deleted
       for (const [queueName, worker] of this.activeWorkers.entries()) {
@@ -111,19 +112,20 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
 
       // Spin up workers for new queues
       for (const q of queues) {
-        if (!this.activeWorkers.has(q.name)) {
+        const bullQueueName = `synqra-${q.id}`;
+        if (!this.activeWorkers.has(bullQueueName)) {
           this.logger.log(`Starting worker for queue: ${q.name} (concurrency: ${q.concurrencyLimit})`);
           
           const worker = new BullWorker(
-            q.name,
+            bullQueueName,
             async (bullJob) => this.processJob(bullJob, q),
             { connection: this.redisService.getClient() as any, concurrency: q.concurrencyLimit }
           );
           worker.on('error', (err) => this.logger.error(`Worker error on queue ${q.name}: ${err.message}`));
-          this.activeWorkers.set(q.name, worker);
+          this.activeWorkers.set(bullQueueName, worker);
         } else {
           // Concurrency limit adjustment
-          const worker = this.activeWorkers.get(q.name)!;
+          const worker = this.activeWorkers.get(bullQueueName)!;
           if (worker.opts.concurrency !== q.concurrencyLimit) {
             this.logger.log(`Adjusting concurrency limit for ${q.name} to ${q.concurrencyLimit}`);
             // Re-create worker to apply concurrency changes
@@ -135,7 +137,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
               { connection: this.redisService.getClient() as any, concurrency: q.concurrencyLimit }
             );
             newWorker.on('error', (err) => this.logger.error(`Worker error on queue ${q.name}: ${err.message}`));
-            this.activeWorkers.set(q.name, newWorker);
+            this.activeWorkers.set(bullQueueName, newWorker);
           }
         }
       }
@@ -269,7 +271,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
           
           await manager.save(Job, claimedJob);
           
-          const bq = this.getBullQueue(queue.name);
+          const bq = this.getBullQueue(queue.id);
           await bq.add(claimedJob.type, { jobId: claimedJob.id }, {
             delay: backoffDelay,
             priority: claimedJob.priority,
@@ -368,7 +370,8 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
 
   // Reuse a single BullMQ producer per queue instead of opening a new Redis
   // connection on every retry/dependency push (which leaks connections).
-  private getBullQueue(name: string): BullQueue {
+  private getBullQueue(queueId: string): BullQueue {
+    const name = `synqra-${queueId}`;
     let bq = this.bullQueues.get(name);
     if (!bq) {
       bq = new BullQueue(name, { connection: this.redisService.getClient() as any });
@@ -414,7 +417,7 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
               // Push to BullMQ queue
               const queue = await this.queueRepository.findOne({ where: { id: j.queueId } });
               if (queue) {
-                const bq = this.getBullQueue(queue.name);
+                const bq = this.getBullQueue(queue.id);
                 await bq.add(j.type, { jobId: j.id }, { priority: j.priority, jobId: j.id });
               }
             }

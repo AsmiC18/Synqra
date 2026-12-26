@@ -31,7 +31,8 @@ export class WorkerService implements OnModuleDestroy {
     this.bullQueues.clear();
   }
 
-  private getBullQueue(queueName: string): BullQueue {
+  private getBullQueue(queueId: string): BullQueue {
+    const queueName = `synqra-${queueId}`;
     let bq = this.bullQueues.get(queueName);
     if (!bq) {
       bq = new BullQueue(queueName, { connection: this.redisService.getClient() as any });
@@ -97,7 +98,7 @@ export class WorkerService implements OnModuleDestroy {
 
       for (const job of claimedJobs) {
         this.logger.warn(`Recovering job ${job.id} previously claimed by dead worker ${w.id}`);
-        let queueName: string | undefined;
+        let queueId: string | undefined;
         let shouldResubmit = false;
 
         await this.dataSource.transaction(async (manager) => {
@@ -125,8 +126,8 @@ export class WorkerService implements OnModuleDestroy {
             job.claimedAt = null as any;
             job.runAt = new Date();
             await manager.save(Job, job);
-            queueName = queue?.name;
-            shouldResubmit = Boolean(queueName);
+            queueId = queue?.id;
+            shouldResubmit = Boolean(queueId);
           } else {
             job.status = 'DLQ';
             job.failedAt = new Date();
@@ -141,13 +142,13 @@ export class WorkerService implements OnModuleDestroy {
 
         // Publish only after the database transaction commits, so the next
         // worker cannot consume a job while its status is still RUNNING.
-        if (shouldResubmit && queueName) await this.pushToBullMQ(queueName, job, `recovery-${job.id}-${Date.now()}`);
+        if (shouldResubmit && queueId) await this.pushToBullMQ(queueId, job, `recovery-${job.id}-${Date.now()}`);
       }
     }
   }
 
-  private async pushToBullMQ(queueName: string, dbJob: Job, queueJobId = dbJob.id) {
-    const bq = this.getBullQueue(queueName);
+  private async pushToBullMQ(queueId: string, dbJob: Job, queueJobId = dbJob.id) {
+    const bq = this.getBullQueue(queueId);
     await bq.add(dbJob.type, { jobId: dbJob.id }, {
       priority: dbJob.priority,
       jobId: queueJobId,
